@@ -7,7 +7,12 @@ print("Loading historical data...")
 df = pd.read_csv('historical_quotes.csv')
 
 # Manual categorical encoding
-df_encoded = pd.get_dummies(df, columns=['Project_Type', 'Client_Size'])
+categorical_cols = ['Project_Type', 'Client_Size', 'Project_Urgency', 'Client_Relationship', 'Client_Region']
+df_encoded = pd.get_dummies(df, columns=categorical_cols)
+
+# Ensure bool is converted to int (True/False to 1/0)
+df_encoded['Post_Launch_Support'] = df_encoded['Post_Launch_Support'].astype(int)
+
 features = [col for col in df_encoded.columns if col != 'Actual_Quoted_Price']
 
 X = df_encoded[features]
