@@ -23,13 +23,13 @@ st.markdown("""
     .main {background-color: #F0F4FF;}
     .metric-card {
         background: linear-gradient(135deg, #0D1B3E 0%, #1F4E99 100%);
-        padding: 28px;
+        padding: 24px;
         border-radius: 16px;
         text-align: center;
         box-shadow: 0 8px 24px rgba(31,110,255,0.25);
     }
     .metric-label { font-size: 0.95rem; color: #A8C4FF; font-weight: 600; letter-spacing: 1px; text-transform: uppercase; }
-    .metric-value { font-size: 2.8rem; font-weight: 800; color: #FFC107; margin: 6px 0; }
+    .metric-value { font-size: 2.6rem; font-weight: 800; color: #FFC107; margin: 6px 0; }
     .gemini-box {
         background: linear-gradient(135deg, #0A1628 0%, #1A1A2E 100%);
         border: 1px solid #1F78FF;
@@ -63,21 +63,37 @@ def load_model():
         st.error(f"Model load error: {e}. Please ensure quote_predictor_model.pkl exists.")
         return None
 
+# ── Retrieve API Key ─────────────────────────────────────────────
+def get_api_key():
+    # 1. Check Streamlit secrets
+    try:
+        if "GEMINI_API_KEY" in st.secrets:
+            return st.secrets["GEMINI_API_KEY"]
+    except Exception:
+        pass
+    # 2. Check environment variables
+    env_key = os.environ.get("GEMINI_API_KEY", "")
+    if env_key:
+        return env_key
+    # 3. Check session state (manual entry)
+    return st.session_state.get("user_gemini_key", "")
+
 # ── Gemini Client ────────────────────────────────────────────────
-@st.cache_resource
 def get_gemini_client():
     if not GEMINI_AVAILABLE:
         return None
-    api_key = st.secrets.get("GEMINI_API_KEY", os.environ.get("GEMINI_API_KEY", ""))
+    api_key = get_api_key()
     if not api_key:
         return None
-    return genai.Client(api_key=api_key)
+    try:
+        return genai.Client(api_key=api_key)
+    except Exception as e:
+        st.sidebar.error(f"Gemini Client Init Error: {e}")
+        return None
 
 # ── Gemini Explanation Function ──────────────────────────────────
 def get_gemini_explanation(client, deal_details: dict, predicted_price: float,
                             draft_quote: float, variance_pct: float) -> str:
-    """Call Gemini 4 Hydrogen to explain the AI prediction in business language."""
-
     risk_label = (
         "HIGH RISK — Undervalued (losing profit)"   if variance_pct < -10 else
         "MODERATE RISK — Overvalued (may lose deal)" if variance_pct > 15  else
@@ -116,22 +132,23 @@ Respond in this exact format:
 **Recommendation:**
 [One clear sentence advising the salesperson what to do]
 """
-    interaction = client.interactions.create(
-        model="gemini-4-hydrogen",
-        input=prompt,
-        store=False
-    )
-    return interaction.output_text or "Unable to generate explanation."
-
+    try:
+        interaction = client.interactions.create(
+            model="gemini-4-hydrogen",
+            input=prompt,
+            store=False
+        )
+        return interaction.output_text or "Unable to generate explanation."
+    except Exception as e:
+        return f"Error contacting Gemini API: {e}"
 
 def get_gemini_chat_reply(client, user_message: str, deal_context: str,
                            prev_id: str = None) -> tuple[str, str]:
-    """Multi-turn chat with Gemini 4 Hydrogen about the quote."""
     system = (
         "You are a smart pricing assistant inside an AI Quotation Engine app. "
-        "Answer questions concisely and helpfully. Only discuss topics related to "
-        "the current deal, pricing strategy, or the AI model's prediction. "
-        f"Current deal context: {deal_context}"
+        "Answer questions concisely and helpfully. Discuss topics related to "
+        "pricing strategy, risk, quotation estimation, or negotiation tactics. "
+        f"Context: {deal_context}"
     )
     kwargs = dict(
         model="gemini-4-hydrogen",
@@ -142,14 +159,36 @@ def get_gemini_chat_reply(client, user_message: str, deal_context: str,
     if prev_id:
         kwargs["previous_interaction_id"] = prev_id
 
-    interaction = client.interactions.create(**kwargs)
-    return interaction.output_text or "...", interaction.id
-
+    try:
+        interaction = client.interactions.create(**kwargs)
+        return interaction.output_text or "No response received.", interaction.id
+    except Exception as e:
+        return f"Error communicating with Gemini: {e}", None
 
 # ═══════════════════════════════════════════════════════════════════
 # APP UI
 # ═══════════════════════════════════════════════════════════════════
-model_data  = load_model()
+model_data = load_model()
+
+# ── Sidebar for Settings & Diagnostics ───────────────────────────
+with st.sidebar:
+    st.header("⚙️ AI Configuration")
+    active_key = get_api_key()
+    if active_key:
+        st.success("🟢 Gemini API Key: Active")
+    else:
+        st.warning("⚠️ No Gemini Key Detected")
+        input_key = st.text_input("Enter Gemini API Key:", type="password", key="manual_key")
+        if input_key:
+            st.session_state["user_gemini_key"] = input_key
+            st.rerun()
+        st.caption("Tip: Add GEMINI_API_KEY to Streamlit Secrets or enter it above.")
+
+    st.markdown("---")
+    st.markdown("### 📌 About the System")
+    st.write("**Model 1:** XGBoost (Tabular Regressor)")
+    st.write("**Model 2:** Gemini 4 Hydrogen (Reasoning & Advisory)")
+
 gemini_client = get_gemini_client()
 
 # Header
@@ -166,7 +205,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 st.markdown("---")
 
-col_input, col_result = st.columns([1.5, 1], gap="large")
+col_input, col_result = st.columns([1.4, 1.1], gap="large")
 
 # ── LEFT: Inputs ─────────────────────────────────────────────────
 with col_input:
@@ -204,7 +243,6 @@ with col_result:
         model    = model_data['model']
         features = model_data['features']
 
-        # Build input dataframe
         input_df = pd.DataFrame({
             'Project_Type':            [project_type],
             'Estimated_Hours':         [estimated_hours],
@@ -227,11 +265,11 @@ with col_result:
         input_final = input_encoded[features]
 
         # XGBoost Prediction
-        predicted_price = model.predict(input_final)[0]
+        predicted_price = float(model.predict(input_final)[0])
         variance        = draft_quote - predicted_price
         variance_pct    = (variance / predicted_price) * 100
 
-        # Save to session state so chat tab can use it
+        # Store in session state
         st.session_state['predicted_price'] = predicted_price
         st.session_state['draft_quote']     = draft_quote
         st.session_state['variance_pct']    = variance_pct
@@ -242,99 +280,108 @@ with col_result:
             relationship=client_rel,  urgency=urgency,
             support=post_launch
         )
-        st.session_state['chat_history'] = []
-        st.session_state['last_interaction_id'] = None
+        st.session_state['explanation'] = None
 
-        # ── Price Card ──────────────────────────────────────────
+    # Render results if prediction exists in state
+    if 'predicted_price' in st.session_state:
+        pred_p = st.session_state['predicted_price']
+        var_pct = st.session_state['variance_pct']
+        d_quote = st.session_state['draft_quote']
+
+        # ── Price Card ──
         st.markdown(f"""
         <div class="metric-card">
             <div class="metric-label">AI Fair Market Value</div>
-            <div class="metric-value">${predicted_price:,.0f}</div>
+            <div class="metric-value">${pred_p:,.0f}</div>
             <div style="color:#A8C4FF; font-size:0.85rem;">Powered by XGBoost</div>
         </div>
         """, unsafe_allow_html=True)
 
         st.markdown("<br>", unsafe_allow_html=True)
 
-        # ── Risk Badge ──────────────────────────────────────────
-        if variance_pct < -10:
-            st.error(f"🔴 HIGH RISK: Undervalued by {abs(variance_pct):.1f}%")
-        elif variance_pct > 15:
-            st.warning(f"🟡 CAUTION: Overvalued by {variance_pct:.1f}%")
+        # ── Risk Badge ──
+        if var_pct < -10:
+            st.error(f"🔴 HIGH RISK: Undervalued by {abs(var_pct):.1f}%")
+        elif var_pct > 15:
+            st.warning(f"🟡 CAUTION: Overvalued by {var_pct:.1f}%")
         else:
-            st.success(f"🟢 OPTIMAL PRICING  (Variance: {variance_pct:+.1f}%)")
+            st.success(f"🟢 OPTIMAL PRICING  (Variance: {var_pct:+.1f}%)")
 
-        # ── Gemini 4 Hydrogen Explanation ───────────────────────
+        # ── Gemini 4 Hydrogen Explanation ──
         if gemini_client:
-            with st.spinner("✦ Gemini 4 Hydrogen is analyzing your deal..."):
-                explanation = get_gemini_explanation(
-                    gemini_client,
-                    st.session_state['deal'],
-                    predicted_price, draft_quote, variance_pct
-                )
-                st.session_state['explanation'] = explanation
+            if st.session_state.get('explanation') is None:
+                with st.spinner("✦ Gemini 4 Hydrogen is analyzing your deal..."):
+                    st.session_state['explanation'] = get_gemini_explanation(
+                        gemini_client,
+                        st.session_state['deal'],
+                        pred_p, d_quote, var_pct
+                    )
 
             st.markdown(f"""
             <div class="gemini-box">
                 <div class="gemini-title">✦ Gemini 4 Hydrogen — Deal Advisor</div>
-                <div class="gemini-text">{explanation.replace(chr(10), '<br>')}</div>
+                <div class="gemini-text">{st.session_state['explanation'].replace(chr(10), '<br>')}</div>
             </div>
             """, unsafe_allow_html=True)
         else:
-            st.info("💡 Add GEMINI_API_KEY to Streamlit secrets to enable the Gemini Advisor.")
+            st.info("💡 Add your GEMINI_API_KEY in the sidebar or Streamlit Secrets to enable the Deal Advisor.")
 
 # ══════════════════════════════════════════════════════════════════
-# GEMINI CHAT TAB (shows only after a prediction is made)
+# INTERACTIVE CHATBOT (Always Visible)
 # ══════════════════════════════════════════════════════════════════
-if 'predicted_price' in st.session_state and gemini_client:
-    st.markdown("---")
-    st.markdown("""
-    <h3 style='color:#0D1B3E;'>
-        ✦ Ask Gemini 4 Hydrogen About This Deal
-    </h3>
-    <p style='color:#5A6A85; font-size:0.92rem;'>
-        Ask anything about this quote — pricing strategy, risk, negotiation tips, etc.
-    </p>
-    """, unsafe_allow_html=True)
+st.markdown("---")
+st.subheader("💬 Ask Gemini 4 Hydrogen (Negotiation & Pricing Assistant)")
 
-    # Display chat history
-    for msg in st.session_state.get('chat_history', []):
-        with st.chat_message(msg['role'],
-                             avatar="🧑‍💼" if msg['role'] == "user" else "✦"):
-            st.markdown(msg['content'])
+if "chat_history" not in st.session_state:
+    st.session_state["chat_history"] = []
+if "last_interaction_id" not in st.session_state:
+    st.session_state["last_interaction_id"] = None
 
-    # Chat input
-    user_q = st.chat_input("Ask anything about this quote...")
+# Render existing chat
+chat_container = st.container()
+with chat_container:
+    if not st.session_state["chat_history"]:
+        st.info("👋 Ask anything! E.g.: 'How should I justify this price to the client?' or 'The client wants a 10% discount, what should I do?'")
+    for msg in st.session_state["chat_history"]:
+        with st.chat_message(msg["role"], avatar="🧑‍💼" if msg["role"] == "user" else "✦"):
+            st.markdown(msg["content"])
 
-    if user_q:
-        # Show user message
-        st.session_state['chat_history'].append({"role": "user", "content": user_q})
-        with st.chat_message("user", avatar="🧑‍💼"):
-            st.markdown(user_q)
+user_q = st.chat_input("Ask Gemini about pricing strategy, negotiation, or discounts...")
 
-        # Build deal context string
-        d = st.session_state['deal']
-        context = (
-            f"Project: {d['project_type']}, {d['hours']}h, "
-            f"{d['senior_devs']} senior + {d['junior_devs']} junior devs, "
-            f"Client: {d['client_size']} / {d['client_region']} / {d['relationship']}, "
-            f"Urgency: {d['urgency']}, Support: {d['support']}. "
-            f"AI Price: ${st.session_state['predicted_price']:,.0f}, "
-            f"User Quote: ${st.session_state['draft_quote']:,.0f}, "
-            f"Variance: {st.session_state['variance_pct']:+.1f}%."
-        )
+if user_q:
+    if not gemini_client:
+        st.error("⚠️ Please enter a Gemini API Key in the left sidebar first!")
+    else:
+        st.session_state["chat_history"].append({"role": "user", "content": user_q})
+        with chat_container:
+            with st.chat_message("user", avatar="🧑‍💼"):
+                st.markdown(user_q)
 
-        with st.chat_message("assistant", avatar="✦"):
-            with st.spinner("Gemini is thinking..."):
-                reply, new_id = get_gemini_chat_reply(
-                    gemini_client, user_q, context,
-                    prev_id=st.session_state.get('last_interaction_id')
-                )
-                st.session_state['last_interaction_id'] = new_id
-                st.markdown(reply)
-                st.session_state['chat_history'].append(
-                    {"role": "assistant", "content": reply}
-                )
+        # Context build
+        if 'predicted_price' in st.session_state:
+            d = st.session_state['deal']
+            context = (
+                f"Project: {d['project_type']}, Hours: {d['hours']}h, "
+                f"Developers: {d['senior_devs']} senior + {d['junior_devs']} junior, "
+                f"Client: {d['client_size']} in {d['client_region']} ({d['relationship']}), "
+                f"Urgency: {d['urgency']}, Post-launch support: {d['support']}. "
+                f"Predicted Price: ${st.session_state['predicted_price']:,.0f}, "
+                f"User Proposed Quote: ${st.session_state['draft_quote']:,.0f}, "
+                f"Variance: {st.session_state['variance_pct']:+.1f}%."
+            )
+        else:
+            context = "No specific project evaluated yet. Answer as a general software B2B quotation advisor."
+
+        with chat_container:
+            with st.chat_message("assistant", avatar="✦"):
+                with st.spinner("Gemini 4 Hydrogen is thinking..."):
+                    reply, new_id = get_gemini_chat_reply(
+                        gemini_client, user_q, context,
+                        prev_id=st.session_state.get('last_interaction_id')
+                    )
+                    st.session_state['last_interaction_id'] = new_id
+                    st.markdown(reply)
+                    st.session_state["chat_history"].append({"role": "assistant", "content": reply})
 
 # Footer
 st.markdown("---")
