@@ -132,15 +132,23 @@ Respond in this exact format:
 **Recommendation:**
 [One clear sentence advising the salesperson what to do]
 """
-    try:
-        interaction = client.interactions.create(
-            model="gemini-4-hydrogen",
-            input=prompt,
-            store=False
-        )
-        return interaction.output_text or "Unable to generate explanation."
-    except Exception as e:
-        return f"Error contacting Gemini API: {e}"
+    # Try gemini-4-hydrogen first, fallback to gemini-4-argon or gemini-3.5-flash-lite if experiencing high demand
+    models_to_try = ["gemini-4-hydrogen", "gemini-4-argon", "gemini-3.5-flash-lite"]
+    last_err = ""
+    for model_name in models_to_try:
+        try:
+            interaction = client.interactions.create(
+                model=model_name,
+                input=prompt,
+                store=False
+            )
+            return interaction.output_text or "Unable to generate explanation."
+        except Exception as e:
+            last_err = str(e)
+            if "503" in last_err or "high demand" in last_err.lower():
+                continue
+            return f"Error contacting Gemini API: {e}"
+    return f"Gemini is temporarily busy across servers: {last_err}"
 
 def get_gemini_chat_reply(client, user_message: str, deal_context: str,
                            prev_id: str = None) -> tuple[str, str]:
@@ -150,20 +158,28 @@ def get_gemini_chat_reply(client, user_message: str, deal_context: str,
         "pricing strategy, risk, quotation estimation, or negotiation tactics. "
         f"Context: {deal_context}"
     )
-    kwargs = dict(
-        model="gemini-4-hydrogen",
-        input=user_message,
-        system_instruction=system,
-        store=True,
-    )
-    if prev_id:
-        kwargs["previous_interaction_id"] = prev_id
+    models_to_try = ["gemini-4-hydrogen", "gemini-4-argon", "gemini-3.5-flash-lite"]
+    last_err = ""
+    for model_name in models_to_try:
+        kwargs = dict(
+            model=model_name,
+            input=user_message,
+            system_instruction=system,
+            store=True,
+        )
+        if prev_id:
+            kwargs["previous_interaction_id"] = prev_id
 
-    try:
-        interaction = client.interactions.create(**kwargs)
-        return interaction.output_text or "No response received.", interaction.id
-    except Exception as e:
-        return f"Error communicating with Gemini: {e}", None
+        try:
+            interaction = client.interactions.create(**kwargs)
+            return interaction.output_text or "No response received.", interaction.id
+        except Exception as e:
+            last_err = str(e)
+            if "503" in last_err or "high demand" in last_err.lower():
+                continue
+            return f"Error communicating with Gemini: {e}", None
+
+    return f"Gemini is temporarily busy across servers: {last_err}", None
 
 # ═══════════════════════════════════════════════════════════════════
 # APP UI
